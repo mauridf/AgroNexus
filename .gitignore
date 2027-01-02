@@ -1,0 +1,66 @@
+# ─── .NET ─────────────────────────────────────────────────────────────
+bin/
+obj/
+[Dd]ebug/
+[Rr]elease/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.nupkg
+*.snupkg
+project.lock.json
+project.fragment.lock.json
+TestResults/
+coverage/
+*.coverage
+*.coveragexml
+*.trx
+artifacts/
+publish/
+efbundle
+efbundle.exe
+*.received.*
+*.approved.*
+
+# ─── Node / frontend (E08+) ──────────────────────────────────────────
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+dist/
+.angular/
+.ng/
+*.tsbuildinfo
+
+# ─── Docker / infra ──────────────────────────────────────────────────
+.env
+.env.*
+!.env.example
+*.local
+docker-compose.override.yml
+docker-compose.*.local.yml
+pgdata/
+miniodata/
+rabbitmqdata/
+clamavdata/
+
+# ─── IDE / OS ────────────────────────────────────────────────────────
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ─── Segredos / chaves ───────────────────────────────────────────────
+*.pem
+*.key
+*.pfx
+*.p12
+secrets.json
+appsettings.*.local.json
