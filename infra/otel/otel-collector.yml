@@ -1,0 +1,68 @@
+# ─────────────────────────────────────────────────────────────────────
+# OpenTelemetry Collector — config mínima para desenvolvimento (E01)
+#
+# Recebe OTLP (gRPC/HTTP) das apps (E02+) e exporta para:
+#   - debug         (stdout — útil em dev)
+#   - prometheus    (métricas agregadas; scraped em E03+)
+#
+# Loki/Tempo entram em E03 (observabilidade completa).
+# ─────────────────────────────────────────────────────────────────────
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Limita memória para não estourar em máquinas de dev.
+  memory_limiter:
+    check_interval: 2s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  # Agrupa spans/logs/métricas em lotes antes de exportar.
+  batch:
+    timeout: 5s
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+
+  # (Opcional) Remove atributos sensíveis antes de exportar.
+  # Habilitamos quando a app começar a emitir dados reais (E03+).
+  # attributes/redact:
+  #   actions:
+  #     - key: http.request.header.authorization
+  #       action: delete
+
+exporters:
+  # Loga no stdout do container — visível via `docker compose logs -f`.
+  debug:
+    verbosity: basic
+
+  # Expõe métricas agregadas em :8889 (Prometheus scraper).
+  prometheus:
+    endpoint: "0.0.0.0:8889"
+    namespace: agronexus
+
+extensions:
+  # Endpoint HTTP de health check (usado pelo healthcheck do compose).
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [debug]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus, debug]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [debug]

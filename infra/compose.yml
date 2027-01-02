@@ -1,0 +1,185 @@
+# ─────────────────────────────────────────────────────────────────────
+# AgroNexus — infraestrutura local (E01, sub-bloco 1.2)
+#
+# Serviços:
+#   - postgres        (PostGIS + pgvector, build custom em infra/db/Dockerfile)
+#   - redis           (cache, rate limit, revogação de refresh)
+#   - rabbitmq        (mensageria + management UI)
+#   - minio           (S3 compatível para documentos)
+#   - clamav          (antivírus para uploads)
+#   - otel-collector  (OpenTelemetry collector — traces/métricas/logs)
+#
+# Uso:
+#   Copy-Item .env.example .env
+#   docker compose -f infra/compose.yml --env-file .env up -d
+#   .\scripts\dev-health.ps1
+#
+# NÃO inclui Caddy (E20) nem API/Worker (E02/E03).
+# ─────────────────────────────────────────────────────────────────────
+
+name: agronexus
+
+# ─── Rede dedicada ───────────────────────────────────────────────────
+networks:
+  agronexus_net:
+    driver: bridge
+
+# ─── Volumes nomeados (persistem entre `down` e `up`; somem em `down -v`) ─
+volumes:
+  pgdata:
+  miniodata:
+  rabbitmqdata:
+  clamavdata:
+  oteldata:
+  redisdata:
+
+services:
+  # ─── PostgreSQL 17 (PostGIS + pgvector) ───────────────────────────
+  postgres:
+    build:
+      context: ./db
+      dockerfile: Dockerfile
+    image: agronexus/postgres:17-postgis-pgvector
+    container_name: agronexus-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agronexus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agronexus_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-agronexus}
+      # Locale pt-BR-friendly, mas com sorting determinístico:
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C.UTF-8"
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - agronexus_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  # ─── Redis 7 ──────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: agronexus-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    networks:
+      - agronexus_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  # ─── RabbitMQ 4 (management) ──────────────────────────────────────
+  rabbitmq:
+    image: rabbitmq:4-management
+    container_name: agronexus-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-agronexus}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-agronexus_dev}
+      RABBITMQ_DEFAULT_VHOST: /
+    ports:
+      - "5672:5672"      # AMQP
+      - "15672:15672"    # management UI
+    volumes:
+      - rabbitmqdata:/var/lib/rabbitmq
+    networks:
+      - agronexus_net
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  # ─── MinIO (S3 compatível) ────────────────────────────────────────
+  # O repositório `minio/minio` no Docker Hub foi removido (pull access
+  # denied). Usamos `pgsty/minio`, rebuild comunitário do MinIO (mesmo
+  # binário/CLI, releases datadas). Tag pinada para build reproduzível.
+  minio:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    container_name: agronexus-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-agronexus}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-agronexus_dev_secret}
+      # Integração futura com OTel (E03+) via OTEL_* env vars
+    ports:
+      - "9000:9000"      # API S3
+      - "9001:9001"      # console web
+    volumes:
+      - miniodata:/data
+    networks:
+      - agronexus_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ─── ClamAV (antivírus para uploads) ──────────────────────────────
+  # Primeiro up baixa assinaturas (~200–400 MB) — pode levar 2–5 min.
+  # start_period longo evita "unhealthy" falso durante o download.
+  clamav:
+    image: clamav/clamav:stable
+    container_name: agronexus-clamav
+    restart: unless-stopped
+    environment:
+      CLAMAV_NO_MILTERD: "true"
+    ports:
+      - "3310:3310"
+    volumes:
+      - clamavdata:/var/lib/clamav
+    networks:
+      - agronexus_net
+    healthcheck:
+      test: ["CMD-SHELL", "clamdcheck.sh || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 300s
+
+  # ─── OpenTelemetry Collector ──────────────────────────────────────
+  # Build derivado de infra/otel/Dockerfile: a imagem oficial é "scratch"
+  # (sem shell/wget/curl), então adicionamos o busybox só para o healthcheck.
+  otel-collector:
+    build:
+      context: ./otel
+      dockerfile: Dockerfile
+    image: agronexus/otel-collector:0.111.0
+    container_name: agronexus-otel-collector
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    ports:
+      - "4317:4317"      # OTLP gRPC
+      - "4318:4318"      # OTLP HTTP
+      - "13133:13133"    # health check extension
+      - "8889:8889"      # Prometheus exporter (métricas internas + app)
+    volumes:
+      - ./otel/otel-collector.yml:/etc/otelcol-contrib/config.yaml:ro
+      - oteldata:/etc/otelcol-contrib/data
+    networks:
+      - agronexus_net
+    healthcheck:
+      test: ["CMD", "/bin/busybox", "wget", "-q", "-O", "-", "http://127.0.0.1:13133/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+# ─── Nota sobre volumes ──────────────────────────────────────────────
+# `redisdata` está declarado no serviço redis acima; incluí-lo aqui no
+# bloco `volumes:` global garante que o Docker crie o volume nomeado.
